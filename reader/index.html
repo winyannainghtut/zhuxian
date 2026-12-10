@@ -25,7 +25,9 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link rel="stylesheet"
         href="https://fonts.googleapis.com/css2?family=Literata:ital,opsz,wght@0,7..72,400..700;1,7..72,400..700&family=Noto+Serif+Myanmar:wght@400;600&family=Padauk:wght@400;700&display=swap" />
-    <link rel="stylesheet" href="./styles.css" />
+    <!-- ?v= must match SW_VERSION in sw.js; bump both on every release so a
+         fresh page never runs with a stale cached app.js/styles.css. -->
+    <link rel="stylesheet" href="./styles.css?v=20" />
 
     <!-- Apply the saved theme before first paint to avoid a flash of the wrong colours. -->
     <script>
@@ -397,7 +399,7 @@
     <script src="./vendor/purify.min.js"
         integrity="sha384-XQqX/4yiUGu+oyr87jvWzRuqBUK/adrY0DunhL+tID9m/9dwSpV8h9Fk/Sg6ifVQ"
         crossorigin="anonymous"></script>
-    <script src="./app.js"></script>
+    <script src="./app.js?v=20"></script>
 </body>
 
 </html>

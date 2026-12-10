@@ -1,7 +1,7 @@
 /* eslint-disable no-restricted-globals */
 "use strict";
 
-const SW_VERSION = "reader-offline-v19";
+const SW_VERSION = "reader-offline-v20";
 const SHELL_CACHE = `${SW_VERSION}-shell`;
 /* Versioned: static media (vendor scripts, icons) refresh with each release. */
 const CONTENT_CACHE = `${SW_VERSION}-content`;
@@ -169,14 +169,14 @@ async function networkFirst(request, cacheName, fallbackUrl) {
       return networkResponse;
     }
 
-    const cached = await cache.match(request);
+    const cached = await cache.match(request, { ignoreSearch: true }); /* app.js?v=N ↔ ./app.js */
     if (cached) {
       return cached;
     }
 
     return networkResponse;
   } catch (_error) {
-    const cached = await cache.match(request);
+    const cached = await cache.match(request, { ignoreSearch: true });
     if (cached) {
       return cached;
     }

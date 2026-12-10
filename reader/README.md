@@ -38,6 +38,10 @@ python .\reader\generate_manifest.py
 
 Run this whenever new chapters are added or modified.
 
+## Releasing
+
+When `app.js`, `styles.css` or `index.html` change, bump `SW_VERSION` in `sw.js` and the matching `?v=` numbers on `styles.css` and `app.js` in `index.html`. The new URLs stop browsers from pairing a fresh page with an old cached script. Downloaded chapters live in a separate, unversioned cache, so they survive releases.
+
 ## Icons
 
 `icons/*.svg` are the sources. The PNGs (`apple-touch-icon.png`, `icon-192.png`, `icon-512.png`, `maskable-512.png`) are rendered from them. iOS needs a PNG Home Screen icon.
