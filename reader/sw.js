@@ -1,9 +1,12 @@
 /* eslint-disable no-restricted-globals */
 "use strict";
 
-const SW_VERSION = "reader-offline-v17";
+const SW_VERSION = "reader-offline-v18";
 const SHELL_CACHE = `${SW_VERSION}-shell`;
 const CONTENT_CACHE = `${SW_VERSION}-content`;
+/* Fonts rarely change; keep them across releases. */
+const FONT_CACHE = "reader-fonts-v1";
+const FONT_HOSTS = new Set(["fonts.googleapis.com", "fonts.gstatic.com"]);
 
 const CORE_SHELL_URLS = [
   "./",
@@ -17,6 +20,10 @@ const CORE_SHELL_URLS = [
   "./icons/icon.svg",
   "./icons/favicon.svg",
   "./icons/maskable.svg",
+  "./icons/apple-touch-icon.png",
+  "./icons/icon-192.png",
+  "./icons/icon-512.png",
+  "./icons/maskable-512.png",
 ];
 
 self.addEventListener("install", (event) => {
@@ -32,7 +39,7 @@ self.addEventListener("install", (event) => {
 self.addEventListener("activate", (event) => {
   event.waitUntil(
     (async () => {
-      const keep = new Set([SHELL_CACHE, CONTENT_CACHE]);
+      const keep = new Set([SHELL_CACHE, CONTENT_CACHE, FONT_CACHE]);
       const names = await caches.keys();
 
       await Promise.all(
@@ -56,6 +63,10 @@ self.addEventListener("fetch", (event) => {
   }
 
   const url = new URL(request.url);
+  if (FONT_HOSTS.has(url.hostname)) {
+    event.respondWith(cacheFirstFont(request));
+    return;
+  }
   if (url.origin !== self.location.origin) {
     return;
   }
@@ -167,6 +178,25 @@ async function networkFirst(request, cacheName, fallbackUrl) {
 
     throw _error;
   }
+}
+
+/* Google Fonts: CSS is fetched no-cors (opaque), font files are CORS.
+   Serve from cache when present, refresh in the background. */
+async function cacheFirstFont(request) {
+  const cache = await caches.open(FONT_CACHE);
+  const cached = await cache.match(request);
+  const network = fetch(request)
+    .then((response) => {
+      if (response && (response.ok || response.type === "opaque")) {
+        cache.put(request, response.clone());
+      }
+      return response;
+    })
+    .catch(() => null);
+
+  if (cached) return cached;
+  const response = await network;
+  return response || new Response("", { status: 504, statusText: "Font unavailable offline" });
 }
 
 async function cacheCoreShell(cache, urls) {
