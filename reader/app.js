@@ -1875,10 +1875,15 @@
     if (!language && legacySource && !legacySource.startsWith("__") && legacySource !== "all") {
       language = legacySource;
     }
+    /* Settings saved by the previous reader have no fontFamily. Its "eink"
+       theme (the old default) shared the "light" colours, not the new stark,
+       animation-free E-Ink, so carry it over as Paper. */
+    const legacyShape = !("fontFamily" in src);
+    const theme = legacyShape && src.theme === "eink" ? "light" : src.theme;
     return {
-      theme: normalizeTheme(src.theme),
+      theme: normalizeTheme(theme),
       fontSize: normalizeFontSize(src.fontSize),
-      lineHeight: clamp(num(src.lineHeight, defaultSettings.lineHeight), 1.35, 2.2),
+      lineHeight: nearestLineHeight(num(src.lineHeight, defaultSettings.lineHeight)),
       width: clamp(num(src.width, defaultSettings.width), WIDTH_MIN, WIDTH_MAX),
       autoScrollSpeed: normalizeSpeed(src.autoScrollSpeed),
       fontFamily: src.fontFamily === "sans" ? "sans" : "serif",
@@ -1891,6 +1896,13 @@
   function saveSettings() {
     state.settings = sanitizeSettings(state.settings);
     setStorageItem(SETTINGS_KEY, JSON.stringify(state.settings));
+  }
+
+  /* Snap to an offered option so one line-spacing button is always selected. */
+  function nearestLineHeight(value) {
+    let best = LINE_HEIGHTS[0];
+    for (const lh of LINE_HEIGHTS) if (Math.abs(lh - value) < Math.abs(best - value)) best = lh;
+    return best;
   }
 
   function normalizeTheme(value) {

@@ -38,6 +38,8 @@
                 var s = raw ? JSON.parse(raw) : {};
                 var map = { "eink-warm": "sepia", "eink-contrast": "eink", "eink-night": "night" };
                 var t = map[s.theme] || s.theme || "system";
+                /* The previous reader's default "eink" looked like Paper (see app.js). */
+                if (s.theme === "eink" && !("fontFamily" in s)) t = "light";
                 if (t === "system" || ["light", "sepia", "eink", "dark", "night"].indexOf(t) < 0) {
                     t = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
                 }
