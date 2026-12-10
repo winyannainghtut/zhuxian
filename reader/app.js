@@ -119,7 +119,7 @@
     scrubbing: false,
     lastWidth: window.innerWidth,
 
-    auto: { active: false, raf: null, lastTs: 0, top: 0, wakeLock: null },
+    auto: { active: false, raf: null, lastTs: 0, top: 0, wakeLock: null, wakeLockPending: false },
 
     saveTimer: null,
     searchTimer: null,
@@ -130,6 +130,7 @@
     swipe: null,
     ignoreTapUntil: 0,
     returnFocus: new Map(),
+    sheetGen: new Map() /* bumps on every open, so stale close timers do nothing */,
 
     offline: {
       supported: false,
@@ -278,6 +279,17 @@
       dlg.addEventListener("cancel", (e) => {
         e.preventDefault();
         closeSheet(dlg);
+      });
+      /* Chrome may close natively (repeated Esc / Android back make "cancel"
+         non-cancelable), so reset animation state on every close. */
+      dlg.addEventListener("close", () => {
+        dlg.classList.remove("is-open", "is-closing");
+        const panel = dlg.querySelector(".sheet-panel");
+        if (panel) {
+          panel.style.removeProperty("transform");
+          panel.style.removeProperty("transition");
+        }
+        state.returnFocus.delete(dlg);
       });
       dlg.addEventListener("click", (e) => {
         if (e.target === dlg) closeSheet(dlg);
@@ -475,6 +487,7 @@
 
       updateOfflineUI();
       await openChapter(initial, { restore: true });
+      verifyOfflineChapters();
     } catch (err) {
       renderNotice(
         "Couldn’t load the library",
@@ -588,10 +601,12 @@
       if (e.episode === 0 && /^chapter\s*0$/i.test(eyebrow)) eyebrow = "";
 
       e.display = { eyebrow, name, subEn, subZh };
-      e.searchText = [e.title, name, eyebrow, subEn, subZh, e.episode]
-        .filter((v) => v !== "" && v != null)
-        .join(" ")
-        .toLowerCase();
+      e.searchText = asciiDigits(
+        [e.title, name, eyebrow, subEn, subZh, e.episode]
+          .filter((v) => v !== "" && v != null)
+          .join(" ")
+          .toLowerCase(),
+      );
     }
   }
 
@@ -705,16 +720,21 @@
       return Math.min(snap.scroll, max);
     };
 
+    const requestId = state.requestSeq;
     requestAnimationFrame(() => {
-      if (state.currentId !== id) return;
+      if (!isActiveRequest(requestId, id)) return;
       scrollToY(resolveTarget());
+      const landedY = getScrollY();
       state.positionReady = true;
       updateProgressUI(currentRatio());
 
-      /* Web fonts can change the page height after first layout. */
+      /* Web fonts can change the page height after first layout. Re-apply only
+         if nothing has moved the page since (a status-bar tap, a text-size
+         change or auto-scroll leave no touch event behind). */
       if (document.fonts && document.fonts.status !== "loaded") {
         document.fonts.ready.then(() => {
-          if (state.currentId !== id || state.userScrolled) return;
+          if (!isActiveRequest(requestId, id) || state.userScrolled || state.auto.active) return;
+          if (Math.abs(getScrollY() - landedY) > 2) return;
           scrollToY(resolveTarget());
           updateProgressUI(currentRatio());
         });
@@ -1067,7 +1087,9 @@
       const y = getScrollY();
       const max = maxScroll();
       const ratio = max > 0 ? clamp(y / max, 0, 1) : 0;
-      if (state.currentId && !state.loading && state.positionReady) {
+      /* While a sheet is open the reader can't scroll; any movement (e.g. iOS
+         panning for the search keyboard) isn't reading progress. */
+      if (state.currentId && !state.loading && state.positionReady && !isSheetOpen()) {
         setChapterProgress(state.currentId, y, ratio);
         scheduleProgressSave();
       }
@@ -1211,6 +1233,9 @@
     if (!anchor) return;
     const r = anchor.el.getBoundingClientRect();
     scrollToY(getScrollY() + r.top + anchor.frac * r.height - anchor.offset);
+    /* Usually runs with the settings sheet open, where scrolls aren't saved. */
+    setChapterProgress(state.currentId, getScrollY(), currentRatio());
+    scheduleProgressSave();
   }
 
   function captureAnchor() {
@@ -1265,7 +1290,7 @@
   }
 
   function persistProgressNow() {
-    if (!state.currentId || state.loading || !state.positionReady) return;
+    if (!state.currentId || state.loading || !state.positionReady || isSheetOpen()) return;
     setChapterProgress(state.currentId, getScrollY(), currentRatio());
   }
 
@@ -1372,12 +1397,23 @@
   }
 
   async function requestWakeLock() {
+    if (!("wakeLock" in navigator) || state.auto.wakeLock || state.auto.wakeLockPending) return;
+    state.auto.wakeLockPending = true;
     try {
-      if (!("wakeLock" in navigator) || state.auto.wakeLock) return;
-      state.auto.wakeLock = await navigator.wakeLock.request("screen");
-      state.auto.wakeLock.addEventListener("release", () => (state.auto.wakeLock = null));
+      const lock = await navigator.wakeLock.request("screen");
+      /* Auto-scroll may have stopped while the request was pending. */
+      if (!state.auto.active) {
+        lock.release().catch(() => { });
+        return;
+      }
+      state.auto.wakeLock = lock;
+      lock.addEventListener("release", () => {
+        if (state.auto.wakeLock === lock) state.auto.wakeLock = null;
+      });
     } catch (_) {
       state.auto.wakeLock = null;
+    } finally {
+      state.auto.wakeLockPending = false;
     }
   }
 
@@ -1400,6 +1436,8 @@
       if (other !== dlg && other.open) closeSheet(other, { instant: true });
     }
     stopAutoScroll();
+    const gen = (state.sheetGen.get(dlg) || 0) + 1;
+    state.sheetGen.set(dlg, gen);
     state.returnFocus.set(dlg, document.activeElement);
     if (dlg === els.settingsDialog) syncSettingsUI();
     dlg.classList.remove("is-closing");
@@ -1413,6 +1451,8 @@
     dlg.scrollTop = 0; /* older engines without overflow:clip may have scrolled to the autofocused button */
     requestAnimationFrame(() =>
       requestAnimationFrame(() => {
+        /* Closed (e.g. Esc) before the first frames: don't mark it open. */
+        if (!dlg.open || state.sheetGen.get(dlg) !== gen || dlg.classList.contains("is-closing")) return;
         dlg.scrollTop = 0;
         dlg.classList.add("is-open");
       }),
@@ -1421,6 +1461,7 @@
 
   function closeSheet(dlg, opts = {}) {
     if (!dlg || !dlg.open || dlg.classList.contains("is-closing")) return;
+    const gen = state.sheetGen.get(dlg);
     const panel = dlg.querySelector(".sheet-panel");
     dlg.classList.remove("is-open");
     dlg.classList.add("is-closing");
@@ -1431,6 +1472,7 @@
       if (finished) return;
       finished = true;
       if (panel) panel.removeEventListener("transitionend", onEnd);
+      if (state.sheetGen.get(dlg) !== gen) return; /* reopened meanwhile */
       dlg.classList.remove("is-closing");
       if (typeof dlg.close === "function") dlg.close();
       else dlg.removeAttribute("open");
@@ -1491,6 +1533,16 @@
     });
   }
 
+  /* Rebuilding a group must not drop keyboard or VoiceOver focus. */
+  function replaceKeepingFocus(container, content, keyAttr) {
+    const active = document.activeElement;
+    const key = active && active !== container && container.contains(active) ? active.getAttribute(keyAttr) : null;
+    container.replaceChildren(content);
+    if (key == null) return;
+    const next = [...container.querySelectorAll(`[${keyAttr}]`)].find((el) => el.getAttribute(keyAttr) === key);
+    if (next) focusNoScroll(next);
+  }
+
   function focusNoScroll(el) {
     if (!el || typeof el.focus !== "function") return;
     try {
@@ -1528,6 +1580,12 @@
   }
 
   function renderLanguageSegment() {
+    els.libraryLanguage.hidden = state.sources.length < 2;
+    const existing = els.libraryLanguage.querySelectorAll("input");
+    if (existing.length === state.sources.length && [...existing].every((el, i) => el.value === state.sources[i])) {
+      existing.forEach((el) => (el.checked = el.value === state.libraryLanguage));
+      return;
+    }
     const frag = document.createDocumentFragment();
     const legend = document.createElement("legend");
     legend.className = "sr-only";
@@ -1547,8 +1605,7 @@
       if (LANG_CODES[src]) label.lang = LANG_CODES[src];
       frag.append(input, label);
     });
-    els.libraryLanguage.replaceChildren(frag);
-    els.libraryLanguage.hidden = state.sources.length < 2;
+    replaceKeepingFocus(els.libraryLanguage, frag, "value");
   }
 
   function renderStats() {
@@ -1594,20 +1651,24 @@
       btn.addEventListener("click", () => {
         state.settings.filter = f.id;
         saveSettings();
-        renderFilterChips();
+        for (const chip of els.filterChips.querySelectorAll(".chip")) {
+          chip.setAttribute("aria-pressed", chip.dataset.filter === f.id ? "true" : "false");
+        }
         renderChapterList();
         els.libraryScroll.scrollTop = 0;
       });
       frag.appendChild(btn);
     }
-    els.filterChips.replaceChildren(frag);
+    replaceKeepingFocus(els.filterChips, frag, "data-filter");
   }
 
   function normalizeQuery(value) {
-    return String(value || "")
-      .trim()
-      .toLowerCase()
-      .replace(/[၀-၉]/g, (d) => String(d.charCodeAt(0) - 0x1040));
+    return asciiDigits(String(value || "").trim().toLowerCase());
+  }
+
+  /* Myanmar digits (၀–၉) → 0–9, so "အခန်း ၁၂" and "12" both match. */
+  function asciiDigits(text) {
+    return text.replace(/[၀-၉]/g, (d) => String(d.charCodeAt(0) - 0x1040));
   }
 
   function renderChapterList() {
@@ -1635,7 +1696,7 @@
               ? "Nothing downloaded yet. Use “Offline reading” in settings."
               : "No chapters.";
       frag.appendChild(li);
-      els.chapterList.replaceChildren(frag);
+      replaceKeepingFocus(els.chapterList, frag, "data-id");
       return;
     }
 
@@ -1651,7 +1712,7 @@
       }
       frag.appendChild(buildChapterRow(entry));
     }
-    els.chapterList.replaceChildren(frag);
+    replaceKeepingFocus(els.chapterList, frag, "data-id");
   }
 
   function groupLabel(group) {
@@ -1940,7 +2001,7 @@
       if (LANG_CODES[src]) label.lang = LANG_CODES[src];
       frag.append(input, label);
     });
-    els.chapterLanguage.replaceChildren(frag);
+    replaceKeepingFocus(els.chapterLanguage, frag, "value");
   }
 
   /* ═════════════════════════════════════════════════════════════
@@ -2094,6 +2155,33 @@
       hideToast();
       updateOfflineUI();
     }
+  }
+
+  /* The saved list can outlive the cache (an older release deleted it on
+     update, or the browser evicted storage). Keep only chapters really stored. */
+  async function verifyOfflineChapters() {
+    if (!state.offlineChapters.size || typeof caches === "undefined" || !caches.match) return;
+    const ids = [...state.offlineChapters];
+    let present;
+    try {
+      present = await Promise.all(
+        ids.map((id) => {
+          const entry = state.byId.get(id);
+          if (!entry) return false;
+          return caches.match(toAbsoluteUrl(toReaderPath(entry.path)), { ignoreVary: true }).then(Boolean);
+        }),
+      );
+    } catch (_) {
+      return;
+    }
+    /* A download finished meanwhile; its result is authoritative. */
+    if (state.offline.caching || state.offline.ready) return;
+    const missing = ids.filter((_, i) => !present[i]);
+    if (!missing.length) return;
+    for (const id of missing) state.offlineChapters.delete(id);
+    setStorageItem(OFFLINE_CHAPTERS_KEY, JSON.stringify([...state.offlineChapters]));
+    updateOfflineUI();
+    if (els.libraryDialog.open) renderLibrary();
   }
 
   function updateOfflineUI() {

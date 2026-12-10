@@ -164,6 +164,11 @@ html[data-theme="eink"] {
     box-sizing: border-box;
 }
 
+/* Component display rules (e.g. .btn's inline-flex) must not un-hide elements. */
+[hidden] {
+    display: none !important;
+}
+
 html {
     -webkit-text-size-adjust: 100%;
     text-size-adjust: 100%;
@@ -172,7 +177,9 @@ html {
     scroll-padding-bottom: calc(var(--safe-b) + var(--bottom-h) + 12px);
 }
 
-html:has(dialog[open]) {
+/* Unlock as soon as a sheet starts closing, so a chapter opened from the
+   library can restore its scroll position on an unlocked page. */
+html:has(dialog[open]:not(.is-closing)) {
     overflow: hidden;
 }
 

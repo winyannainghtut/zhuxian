@@ -1,9 +1,14 @@
 /* eslint-disable no-restricted-globals */
 "use strict";
 
-const SW_VERSION = "reader-offline-v18";
+const SW_VERSION = "reader-offline-v19";
 const SHELL_CACHE = `${SW_VERSION}-shell`;
+/* Versioned: static media (vendor scripts, icons) refresh with each release. */
 const CONTENT_CACHE = `${SW_VERSION}-content`;
+/* Not versioned: downloaded chapters must survive app updates. */
+const CHAPTER_CACHE = "reader-chapters-v1";
+/* Releases up to v18 kept chapters in their versioned content cache. */
+const LEGACY_CONTENT_CACHE = /^reader-offline-v\d+-content$/;
 /* Fonts rarely change; keep them across releases. */
 const FONT_CACHE = "reader-fonts-v1";
 const FONT_HOSTS = new Set(["fonts.googleapis.com", "fonts.gstatic.com"]);
@@ -39,8 +44,15 @@ self.addEventListener("install", (event) => {
 self.addEventListener("activate", (event) => {
   event.waitUntil(
     (async () => {
-      const keep = new Set([SHELL_CACHE, CONTENT_CACHE, FONT_CACHE]);
+      const keep = new Set([SHELL_CACHE, CONTENT_CACHE, CHAPTER_CACHE, FONT_CACHE]);
       const names = await caches.keys();
+
+      /* Carry chapters over before old caches are deleted. */
+      for (const name of names) {
+        if (name !== CONTENT_CACHE && LEGACY_CONTENT_CACHE.test(name)) {
+          await migrateChapters(name);
+        }
+      }
 
       await Promise.all(
         names.map((name) => {
@@ -79,7 +91,7 @@ self.addEventListener("fetch", (event) => {
   const pathname = url.pathname.toLowerCase();
 
   if (isMarkdownPath(pathname)) {
-    event.respondWith(staleWhileRevalidate(request, CONTENT_CACHE));
+    event.respondWith(staleWhileRevalidate(request, CHAPTER_CACHE));
     return;
   }
 
@@ -242,8 +254,24 @@ async function staleWhileRevalidate(request, cacheName) {
   });
 }
 
+async function migrateChapters(fromName) {
+  try {
+    const from = await caches.open(fromName);
+    const to = await caches.open(CHAPTER_CACHE);
+    for (const request of await from.keys()) {
+      if (!isMarkdownPath(new URL(request.url).pathname.toLowerCase())) continue;
+      if (await to.match(request)) continue;
+      const response = await from.match(request);
+      if (response && response.ok) await to.put(request, response);
+    }
+  } catch (_error) {
+    // Best effort: a failed copy must not block activation.
+  }
+}
+
 async function cacheUrls(rawUrls) {
-  const cache = await caches.open(CONTENT_CACHE);
+  const chapterCache = await caches.open(CHAPTER_CACHE);
+  const mediaCache = await caches.open(CONTENT_CACHE);
   const urls = normalizeUrls(rawUrls);
   const total = urls.length;
   const cachedUrls = [];
@@ -254,6 +282,7 @@ async function cacheUrls(rawUrls) {
     try {
       const response = await fetch(url, { cache: "no-store" });
       if (response && response.ok) {
+        const cache = isMarkdownPath(new URL(url).pathname.toLowerCase()) ? chapterCache : mediaCache;
         await cache.put(url, response.clone());
         cachedUrls.push(url);
       } else {
